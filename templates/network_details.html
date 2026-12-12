@@ -4,7 +4,7 @@
 {% block page_subtitle %}BSSID {{ net.bssid }} | Detailed Fingerprint, ML Consensus &amp; Risk Explanation{% endblock %}
 
 {% block content %}
-<div class="banner {% if net.classification == 'UNSAFE' or 'HIGH RISK' in net.classification %}banner-danger{% elif net.classification in ['UNVERIFIED NETWORK AND UNSAFE', 'UNVERIFIED / UNSAFE'] or 'SUSPICIOUS' in net.classification %}banner-warning{% elif net.classification == 'SAFE' or 'KNOWN' in net.classification %}banner-success{% else %}banner-info{% endif %}">
+<div class="banner {% if net.classification == 'UNSAFE' or 'HIGH RISK' in net.classification %}banner-danger{% elif net.classification in ['SUSPICIOUS / VERIFY NETWORK', 'UNVERIFIED NETWORK AND UNSAFE', 'UNVERIFIED / UNSAFE'] or 'SUSPICIOUS' in net.classification %}banner-warning{% elif net.classification in ['SAFE / VERIFIED', 'SAFE'] or 'KNOWN' in net.classification %}banner-success{% else %}banner-info{% endif %}">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
     <div>
       <strong>CLASSIFICATION: {{ net.classification }}</strong>
@@ -183,7 +183,7 @@
               <td>{{ p.channel if p.channel is not none else 'Unavail.' }}</td>
               <td>{{ p.security }}</td>
               <td>{{ p.risk_score }}/100</td>
-              <td><span class="badge {% if p.classification == 'UNSAFE' or 'HIGH RISK' in p.classification %}badge-high{% elif p.classification in ['UNVERIFIED NETWORK AND UNSAFE', 'UNVERIFIED / UNSAFE'] or 'SUSPICIOUS' in p.classification %}badge-suspicious{% elif p.classification == 'SAFE' or 'KNOWN' in p.classification %}badge-known{% else %}badge-new{% endif %}">{{ p.classification }}</span></td>
+              <td><span class="badge {% if p.classification == 'UNSAFE' or 'HIGH RISK' in p.classification %}badge-high{% elif p.classification in ['SUSPICIOUS / VERIFY NETWORK', 'UNVERIFIED NETWORK AND UNSAFE', 'UNVERIFIED / UNSAFE'] or 'SUSPICIOUS' in p.classification %}badge-suspicious{% elif p.classification in ['SAFE / VERIFIED', 'SAFE'] or 'KNOWN' in p.classification %}badge-known{% else %}badge-new{% endif %}">{{ p.classification }}</span></td>
             </tr>
             {% endfor %}
           </tbody>

@@ -296,12 +296,29 @@ def infer_band(channel_val, band_raw=None):
     return "Unavailable"
 
 
+def _mac_to_int(bssid, ignore_ul_bit=False):
+    """Converts normalized MAC address to 48-bit integer, optionally masking the U/L bit (0x02)."""
+    parts = sanitize_bssid(bssid).split(":")
+    if len(parts) != 6:
+        return None
+    try:
+        octets = [int(p, 16) for p in parts]
+        if ignore_ul_bit:
+            octets[0] &= ~0x02
+        val = 0
+        for o in octets:
+            val = (val << 8) | o
+        return val
+    except ValueError:
+        return None
+
+
 def is_dual_band_pair(ap_a, ap_b):
     """
     Checks if two access points with the same SSID represent complementary
     2.4 GHz and 5 GHz (or 6 GHz) radios of a single legitimate dual-band router:
-    1. Matching vendor OUI (first 3 octets).
-    2. Near-consecutive MACs (<= 4 distance in last octet).
+    1. Matching vendor OUI (allowing U/L bit 0x02 variance on virtual BSSIDs).
+    2. Near-consecutive MACs (<= 16 distance in 48-bit MAC space, handling ff->00 rollover).
     3. Complementary frequency bands.
     4. Exact compatible security tier (never pairs Open with Secured).
     """
@@ -315,15 +332,17 @@ def is_dual_band_pair(ap_a, ap_b):
     if len(parts_a) != 6 or len(parts_b) != 6:
         return False
 
-    if parts_a[:3] != parts_b[:3]:
+    try:
+        b0_diff = int(parts_a[0], 16) ^ int(parts_b[0], 16)
+    except ValueError:
         return False
 
-    try:
-        last_a = int(parts_a[5], 16)
-        last_b = int(parts_b[5], 16)
-        if abs(last_a - last_b) > 16:
-            return False
-    except ValueError:
+    if (b0_diff & ~0x02) != 0 or parts_a[1:3] != parts_b[1:3]:
+        return False
+
+    mac_a = _mac_to_int(bssid_a, ignore_ul_bit=True)
+    mac_b = _mac_to_int(bssid_b, ignore_ul_bit=True)
+    if mac_a is None or mac_b is None or abs(mac_a - mac_b) > 16:
         return False
 
     band_a = infer_band(ap_a.get("Channel"), ap_a.get("Band"))
@@ -645,13 +664,16 @@ def generate_feature_explanations(network_info, features_row, history_df=None, c
             f"BSSID '{bssid}' was previously seen under different SSID(s): {diag['BSSIDOtherSSIDs']}."
         )
     else:
-        reasons.append(f"BSSID '{bssid}' (OUI: {diag['OUI']}) has not been observed before for this SSID.")
+        reasons.append(f"New BSSID '{bssid}' (OUI: {diag['OUI']}) observed; no verified baseline available.")
 
     if same_ssid_count > 1:
         if context_info and context_info.get("is_dual_band"):
             reasons.append(f"Multi-band broadcast: {same_ssid_count} radios broadcast '{ssid}' from correlated hardware.")
         else:
-            reasons.append(f"Duplicate SSID observed: {same_ssid_count} APs are broadcasting '{ssid}' simultaneously.")
+            reasons.append(
+                f"Same SSID '{ssid}' observed across {same_ssid_count} different BSSIDs; "
+                "this may represent a legitimate multi-band, mesh, extender, or multi-AP configuration."
+            )
     else:
         reasons.append("No concurrent duplicate SSID detected in this scan.")
 

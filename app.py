@@ -253,7 +253,7 @@ def create_app(db_path=None, history_path=None, observations_path=None, reports_
             "security": ap_record.get("Last Security", "Unavailable"),
             "encryption": ap_record.get("Encryption", "Unavailable"),
             "radio": "Unavailable",
-            "classification": ap_record.get("Previous Classification", "UNVERIFIED NETWORK BUT SAFE"),
+            "classification": ap_record.get("Previous Classification", "UNVERIFIED NETWORK"),
             "risk_score": 0,
             "knn_pred": "Not in recent scan",
             "knn_confidence": None,

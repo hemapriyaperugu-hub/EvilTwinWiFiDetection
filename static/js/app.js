@@ -4,9 +4,9 @@ function classificationBadgeClass(cls) {
   if (!cls) return "badge-muted";
   const u = cls.trim().toUpperCase();
   if (u === "UNSAFE" || u.includes("HIGH RISK")) return "badge-high";
-  if (u === "UNVERIFIED NETWORK AND UNSAFE" || u === "UNVERIFIED / UNSAFE" || u.includes("SUSPICIOUS")) return "badge-suspicious";
-  if (u === "SAFE" || u.includes("KNOWN")) return "badge-known";
-  if (u === "UNVERIFIED NETWORK BUT SAFE" || u === "UNVERIFIED / SAFE" || u.includes("NEW")) return "badge-new";
+  if (u === "SUSPICIOUS / VERIFY NETWORK" || u === "UNVERIFIED NETWORK AND UNSAFE" || u === "UNVERIFIED / UNSAFE" || u.includes("SUSPICIOUS")) return "badge-suspicious";
+  if (u === "SAFE / VERIFIED" || u === "SAFE" || u.includes("KNOWN")) return "badge-known";
+  if (u === "UNVERIFIED NETWORK" || u === "UNVERIFIED NETWORK BUT SAFE" || u === "UNVERIFIED / SAFE" || u.includes("NEW")) return "badge-new";
   return "badge-new";
 }
 

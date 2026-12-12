@@ -311,7 +311,7 @@ def update_history(observations, history_path=None, assessments=None, mark_trust
                 cur_sig = str(max(0, min(100, int(m_sig.group(1)))))
 
         assessment = by_idx.get(idx) or by_key.get((ssid, bssid))
-        cls_label = "UNVERIFIED NETWORK BUT SAFE"
+        cls_label = "UNVERIFIED NETWORK"
         warn_list = []
         change_list = []
         is_flagged = False
@@ -319,7 +319,7 @@ def update_history(observations, history_path=None, assessments=None, mark_trust
             cls_label = str(
                 assessment.get("Classification")
                 or assessment.get("AcademicStatus")
-                or "UNVERIFIED NETWORK BUT SAFE"
+                or "UNVERIFIED NETWORK"
             )
             warn_list = list(assessment.get("WarningIndicators") or [])
             change_list = list(assessment.get("Changes") or [])
@@ -454,7 +454,7 @@ def update_history(observations, history_path=None, assessments=None, mark_trust
                 "First Seen": obs_time,
                 "Last Seen": obs_time,
                 "Observation Count": 1,
-                "Previous Classification": cls_label if assessment else "UNVERIFIED NETWORK BUT SAFE",
+                "Previous Classification": cls_label if assessment else "UNVERIFIED NETWORK",
                 "Trust Status": new_trust,
                 "Verified": "Yes" if new_trust == TRUST_ESTABLISHED else "No",
                 "Verified At": obs_time if new_trust == TRUST_ESTABLISHED else "",
@@ -524,7 +524,7 @@ def mark_ap_trusted(ssid, bssid, history_path=None, ap_info=None):
             history_df.at[idx, "Verified"] = "Yes"
             history_df.at[idx, "Verified At"] = now_str
             history_df.at[idx, "Verified Fingerprint"] = fp
-            history_df.at[idx, "Previous Classification"] = "SAFE"
+            history_df.at[idx, "Previous Classification"] = "SAFE / VERIFIED"
             history_df.at[idx, "Suspicious Indicators"] = ""
         save_history_safely(history_df, history_path)
     elif ap_info:
@@ -555,7 +555,7 @@ def unverify_ap(ssid, bssid, history_path=None):
         history_df.loc[mask, "Verified"] = "No"
         history_df.loc[mask, "Verified At"] = ""
         history_df.loc[mask, "Verified Fingerprint"] = ""
-        history_df.loc[mask, "Previous Classification"] = "UNVERIFIED NETWORK BUT SAFE"
+        history_df.loc[mask, "Previous Classification"] = "UNVERIFIED NETWORK"
         save_history_safely(history_df, history_path)
     return history_df
 

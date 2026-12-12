@@ -24,6 +24,7 @@ from .history import (
     get_known_securities_for_ssid,
     get_verified_records_for_ssid,
     load_history,
+    parse_channel_list,
     sanitize_bssid,
     sanitize_ssid
 )
@@ -119,24 +120,37 @@ def get_safe_badge(badge_char, fallback_text):
 # CLEAR, CONSISTENT CLASSIFICATION CONSTANTS
 # ============================================================
 
-STATUS_SAFE = "SAFE"
-STATUS_UNVERIFIED_SAFE = "UNVERIFIED NETWORK BUT SAFE"
-STATUS_UNVERIFIED_UNSAFE = "UNVERIFIED NETWORK AND UNSAFE"
+STATUS_SAFE = "SAFE / VERIFIED"
+STATUS_UNVERIFIED = "UNVERIFIED NETWORK"
+STATUS_SUSPICIOUS = "SUSPICIOUS / VERIFY NETWORK"
 STATUS_UNSAFE = "UNSAFE"
 
-# Backward-compatible constants mapped directly to the 4 clear classifications
+# Backward-compatible aliases mapped cleanly to the 4 clear classifications
+STATUS_UNVERIFIED_SAFE = STATUS_UNVERIFIED
+STATUS_UNVERIFIED_UNSAFE = STATUS_SUSPICIOUS
 STATUS_KNOWN_CONSISTENT = STATUS_SAFE
-STATUS_NEW_UNVERIFIED = STATUS_UNVERIFIED_SAFE
-STATUS_SUSPICIOUS = STATUS_UNVERIFIED_UNSAFE
+STATUS_NEW_UNVERIFIED = STATUS_UNVERIFIED
 STATUS_HIGH_RISK = STATUS_UNSAFE
 
-DESC_KNOWN_CONSISTENT = "SAFE — No suspicious indicators detected during this scan; matches your verified baseline fingerprint."
-DESC_NEW_UNVERIFIED = "UNVERIFIED NETWORK BUT SAFE — Not registered/verified yet, but uses standard encryption with no suspicious indicators (okay to connect if you recognize it)."
-DESC_SUSPICIOUS = "UNVERIFIED NETWORK AND UNSAFE — Not registered/verified and has suspicious indicators, unencrypted traffic, or missing security. Verify before connecting."
-DESC_HIGH_RISK = "UNSAFE — Multiple independent indicators suggest a possible Evil Twin attack. Do not connect."
+DESC_KNOWN_CONSISTENT = (
+    "SAFE / VERIFIED — Previously verified BSSID matches historical observations. "
+    "No suspicious indicators detected during this scan."
+)
+DESC_NEW_UNVERIFIED = (
+    "UNVERIFIED NETWORK — New or unverified BSSID with no established baseline yet; "
+    "insufficient evidence to confirm legitimacy or malicious activity."
+)
+DESC_SUSPICIOUS = (
+    "SUSPICIOUS / VERIFY NETWORK — Significant risk indicators or baseline conflicts detected; "
+    "manual verification is recommended before connecting."
+)
+DESC_HIGH_RISK = (
+    "UNSAFE — Multiple independent high-risk indicators suggest possible Evil Twin impersonation. "
+    "Do not connect."
+)
 
 STATUS_LEGITIMATE = STATUS_SAFE
-STATUS_NEW = STATUS_UNVERIFIED_SAFE
+STATUS_NEW = STATUS_UNVERIFIED
 STATUS_EVIL_TWIN = STATUS_UNSAFE
 RISK_LOWER = DESC_KNOWN_CONSISTENT
 RISK_UNCERTAIN = DESC_SUSPICIOUS
@@ -149,20 +163,25 @@ RISK_HIGH = DESC_HIGH_RISK
 # Non-overlapping dimensions prevent double-counting correlated indicators.
 # Missing attributes contribute 0 risk points and instead communicate uncertainty.
 # Prior history flags contribute 0 risk points so repeated scans never self-escalate.
+# A new/unfamiliar BSSID alone contributes < THRESHOLD_SUSPICIOUS (25) so multi-band,
+# mesh, extender, or AP replacement setups stay UNVERIFIED NETWORK unless corroborated.
 
 RISK_WEIGHTS = {
-    "security_downgrade": 40,          # Genuine downgrade vs verified/secured baseline
-    "security_shift_moderate": 25,     # Non-critical shift on manually verified AP (e.g. WPA3 -> WPA2)
-    "unencrypted_network": 20,         # Open / WEP network without downgrade
-    "bssid_collision": 30,             # Duplicate identical BSSID in same scan
-    "bssid_ssid_mismatch": 25,         # BSSID previously seen under a different SSID
-    "unfamiliar_bssid_known_ssid": 25, # Known/verified SSID broadcasting from unfamiliar BSSID
-    "concurrent_duplicate_ssid": 10,   # Competing duplicate SSID (non-dual-band, non-same-OUI multi-AP)
-    "channel_deviation": 10,           # Channel differs from baseline
-    "signal_jump": 10,                 # >= 30% sudden signal jump vs previous observation of same AP
-    "ml_both_attack": 20,              # Both RF (primary) and KNN (comparison) predict Evil Twin
-    "ml_disagreement": 15,             # RF and KNN disagree
-    "isoforest_anomaly": 10            # Isolation Forest unsupervised anomaly flag (supporting only)
+    "security_downgrade": 40,              # Genuine downgrade vs verified/secured baseline
+    "security_shift_moderate": 25,         # Non-critical shift on manually verified AP (e.g. WPA3 -> WPA2)
+    "unencrypted_network": 25,             # Open / WEP network (aligns with Suspicious threshold 25)
+    "bssid_collision": 30,                 # Duplicate identical BSSID in same scan
+    "bssid_ssid_mismatch": 25,             # BSSID previously seen under a different SSID
+    "unfamiliar_bssid_known_ssid": 10,     # New BSSID on known SSID without corroborating anomalies (< 25)
+    "unfamiliar_bssid_corroborated": 20,   # Unfamiliar BSSID on known SSID + security/identity/RF anomaly
+    "concurrent_duplicate_ssid": 5,        # Multiple uncorrelated APs sharing SSID (informational; < 25)
+    "channel_deviation": 5,                # Same BSSID changed channel vs its own baseline (auto-channel note)
+    "signal_jump": 10,                     # >= 30% sudden signal jump vs previous observation of same AP
+    "ml_both_attack": 20,                  # Both RF (primary) and KNN (comparison) predict Evil Twin (< 25 alone)
+    "ml_both_attack_uncorroborated": 10,   # ML flags multi-BSSID/channel pattern with standard security & no rule anomaly
+    "ml_disagreement": 15,                 # RF and KNN disagree (< 25 alone)
+    "ml_disagreement_uncorroborated": 10,  # RF/KNN disagree on multi-BSSID/channel variance with standard security
+    "isoforest_anomaly": 10                # Isolation Forest unsupervised anomaly flag (supporting only)
 }
 
 THRESHOLD_SUSPICIOUS = 25
@@ -332,9 +351,9 @@ def assess_network_risk(
     is_security_shift = (sec_eval == "SHIFT_MODERATE")
 
     # Unfamiliar or unverified BSSID for a verified/known SSID:
-    # - Dual-band partners or consistent same-OUI multi-AP clusters are NOT penalized.
-    # - If the SSID has a manually verified baseline, any other BSSID for that SSID that
-    #   is NOT itself manually verified remains unfamiliar/unverified across repeated scans!
+    # - Dual-band partners or consistent same-OUI/Enterprise multi-AP clusters are NOT penalized.
+    # - A new BSSID sharing a known SSID is NOT suspicious by itself (could be mesh/extender/replacement);
+    #   it only elevates risk significantly when corroborated by security, collision, or RF anomalies.
     is_unfamiliar_bssid_known_ssid = (
         (
             (has_verified_ssid_baseline and not is_manually_verified_ap)
@@ -351,11 +370,16 @@ def assess_network_risk(
         and not is_dual_band
         and not is_consistent_multiap
     )
+    # Channel shifts are only evaluated against this exact BSSID's own prior baseline channel;
+    # a brand-new BSSID (extender, mesh node, 2nd band, AP replacement) operating on a different
+    # channel than another AP is normal and must not be treated as an attack indicator.
+    ap_base_channels = parse_channel_list(ap_record.get("Channel")) if ap_record is not None else set()
     is_channel_conflict = (
-        (channel_match == 0)
-        and (has_verified_ssid_baseline or ssid_known_in_history)
-        and (not is_dual_band)
+        (bssid_known == 1)
+        and bool(ap_base_channels)
         and (diag["Channel"] is not None)
+        and (diag["Channel"] not in ap_base_channels)
+        and (not is_dual_band)
     )
     is_signal_jump = diag["SignalDelta"] is not None and abs(diag["SignalDelta"]) >= 30
 
@@ -363,18 +387,26 @@ def assess_network_risk(
     ml_both_legit = (knn_prediction == 0 and rf_prediction == 0)
     ml_disagree = (knn_prediction != rf_prediction)
 
-    is_clean_dual_band = (
-        is_dual_band
-        and not is_security_downgrade
-        and not is_security_shift
-        and not is_open_or_wep
-        and not is_security_missing
-        and not is_bssid_ssid_mismatch
-        and not bssid_collision
-        and not is_unfamiliar_bssid_known_ssid
-        and (sec_tier is not None and sec_tier >= 2)
+    has_corroborating_anomaly = (
+        is_security_downgrade
+        or is_security_shift
+        or is_open_or_wep
+        or bssid_collision
+        or is_bssid_ssid_mismatch
+        or is_signal_jump
     )
-    ml_penalty_applicable = not is_clean_dual_band
+    is_clean_secured = (
+        (sec_tier is not None and sec_tier >= 2)
+        and not is_security_missing
+        and not has_corroborating_anomaly
+    )
+    is_clean_multiap = (is_dual_band or is_consistent_multiap) and is_clean_secured
+    is_uncorroborated_multi_bssid = (
+        is_clean_secured
+        and (same_ssid_count >= 2 or is_unfamiliar_bssid_known_ssid)
+        and not is_clean_multiap
+    )
+    ml_penalty_applicable = not is_clean_multiap
 
     # --------------------------------------------------------
     # SCORING ENGINE (NON-OVERLAPPING DIMENSIONS, MAX 100)
@@ -419,7 +451,7 @@ def assess_network_risk(
             f"Observed security ({diag['Security']}) differs from verified baseline (non-critical shift within AES suites)."
         )
         warning_indicators.append(
-            f"Security configuration changed compared to verified baseline: observed {diag['Security']} / {diag['Encryption']}."
+            f"Security configuration differs from the verified network baseline: observed {diag['Security']} / {diag['Encryption']}."
         )
         independent_warnings += 1
     elif is_open_or_wep:
@@ -435,7 +467,7 @@ def assess_network_risk(
         )
         independent_warnings += 1
     elif is_security_missing:
-        observed_evidence.append("Security configuration is unavailable in scan output (no suspicious penalty applied; treated as uncertain).")
+        observed_evidence.append("Security configuration is unavailable in scan output (0 score points added; treated as uncertain).")
     else:
         observed_evidence.append(
             f"Standard cryptographic security observed: {diag['Security']} (Encryption: {diag['Encryption']})."
@@ -467,67 +499,77 @@ def assess_network_risk(
         )
         independent_warnings += 1
     elif is_unfamiliar_bssid_known_ssid:
-        add_score(
-            "Unfamiliar BSSID for Known SSID",
-            RISK_WEIGHTS["unfamiliar_bssid_known_ssid"],
-            "MODERATE",
-            "BSSID Identity",
-            f"Known SSID '{ssid}' appeared with an unverified BSSID '{bssid}' (could be a repeater/mesh node or rogue AP)."
-        )
-        warning_indicators.append(
-            f"Known SSID '{ssid}' observed with an unfamiliar BSSID '{bssid}' (OUI: {diag['OUI']}). Verify whether this is a legitimate AP/extender."
-        )
-        independent_warnings += 1
+        if has_corroborating_anomaly:
+            add_score(
+                "Unfamiliar BSSID + Corroborating Anomaly",
+                RISK_WEIGHTS["unfamiliar_bssid_corroborated"],
+                "MODERATE",
+                "BSSID Identity",
+                f"Known SSID '{ssid}' appeared with unverified BSSID '{bssid}' alongside security or RF anomalies."
+            )
+            warning_indicators.append(
+                f"Known SSID '{ssid}' observed with an unfamiliar BSSID '{bssid}' (OUI: {diag['OUI']}) and corroborating anomalies."
+            )
+            independent_warnings += 1
+        else:
+            add_score(
+                "Unverified BSSID for Known SSID",
+                RISK_WEIGHTS["unfamiliar_bssid_known_ssid"],
+                "LOW",
+                "BSSID Identity",
+                f"New BSSID '{bssid}' observed for known SSID '{ssid}'; insufficient alone to indicate an attack (may be mesh, extender, or AP replacement)."
+            )
+            observed_evidence.append(
+                f"Same SSID '{ssid}' observed across a different BSSID '{bssid}' (OUI: {diag['OUI']}); this may represent a legitimate multi-band, mesh, extender, or AP replacement configuration."
+            )
     elif bssid_known == 1:
         observed_evidence.append(
             f"BSSID '{bssid}' matches previous observation(s) for '{ssid}' ({obs_count} prior scan(s); trust: {prior_trust})."
         )
     else:
         observed_evidence.append(
-            f"First observation of BSSID '{bssid}' (OUI: {diag['OUI']}) for '{ssid}'."
+            f"New BSSID '{bssid}' (OUI: {diag['OUI']}) observed for '{ssid}'; no verified baseline available."
         )
 
-    # 3. Concurrent Duplicate SSID Dimension
-    if is_concurrent_duplicate:
+    # 3. Concurrent Multi-AP / Dual-Band Context Dimension
+    if is_concurrent_duplicate and not is_unfamiliar_bssid_known_ssid:
         add_score(
             "Multiple APs Sharing SSID",
             RISK_WEIGHTS["concurrent_duplicate_ssid"],
             "LOW",
             "Multi-AP Context",
-            f"{same_ssid_count} APs broadcast '{ssid}' simultaneously without dual-band or same-OUI hardware correlation."
+            f"{same_ssid_count} APs broadcast '{ssid}' simultaneously (common in mesh, repeater, or multi-AP setups)."
         )
-        if is_unfamiliar_bssid_known_ssid or is_security_downgrade:
-            warning_indicators.append(
-                f"Multiple access points ({same_ssid_count}) share '{ssid}' concurrently."
-            )
-        else:
-            observed_evidence.append(
-                f"Multiple access points ({same_ssid_count}) share '{ssid}' (common in mesh, repeater, or campus deployments)."
-            )
+        observed_evidence.append(
+            f"Same SSID '{ssid}' observed across {same_ssid_count} different BSSIDs; this may represent a legitimate multi-band or multi-access-point configuration."
+        )
+    elif is_concurrent_duplicate:
+        observed_evidence.append(
+            f"Same SSID '{ssid}' observed across {same_ssid_count} different BSSIDs; this may represent a legitimate multi-band, mesh, extender, or multi-AP configuration."
+        )
     elif is_dual_band:
         observed_evidence.append(
-            f"Dual-band router correlated: complementary radio ({partner_bssid}) shares OUI {diag['OUI']} with matching security."
+            f"Dual-band router correlated: complementary radio ({partner_bssid}) shares hardware OUI ({diag['OUI']}) with compatible security."
         )
     elif is_consistent_multiap:
         observed_evidence.append(
             f"Consistent multi-AP deployment observed ({same_ssid_count} APs sharing '{ssid}' with matching OUI/Enterprise security)."
         )
 
-    # 4. Channel / Band Dimension
+    # 4. Channel / Band Dimension (same-BSSID auto-channel context only)
     if diag["Channel"] is None:
         observed_evidence.append("Operating channel is unavailable in scan output (treated as uncertain).")
     elif is_channel_conflict:
         add_score(
-            "Channel Changed vs Baseline",
+            "Channel Shifted vs AP Baseline",
             RISK_WEIGHTS["channel_deviation"],
             "LOW",
             "RF Telemetry",
-            f"Channel {diag['Channel']} ({diag['Band']}) differs from baseline channel(s) (can happen naturally via router auto-channel)."
+            f"Channel {diag['Channel']} ({diag['Band']}) differs from this BSSID's baseline channel(s) {sorted(ap_base_channels)} (can occur via router auto-channel)."
         )
         observed_evidence.append(
-            f"Channel note: operating on channel {diag['Channel']} ({diag['Band']}), which differs from prior baseline channel(s)."
+            f"Channel note: BSSID '{bssid}' operating on channel {diag['Channel']} ({diag['Band']}), shifted from prior baseline {sorted(ap_base_channels)}."
         )
-        independent_warnings += 1
     else:
         observed_evidence.append(f"Operating on Wi-Fi channel {diag['Channel']} ({diag['Band']}).")
 
@@ -550,48 +592,78 @@ def assess_network_risk(
     # Random Forest (primary) + KNN (comparison) + Isolation Forest (anomaly detection)
     if not ml_penalty_applicable and (ml_both_attack or ml_disagree):
         observed_evidence.append(
-            f"Note: Supervised ML flagged concurrent multi-band features "
-            f"(RF={'Legitimate' if rf_prediction == 0 else 'Evil Twin'}, "
-            f"KNN={'Legitimate' if knn_prediction == 0 else 'Evil Twin'}), suppressed because dual-band hardware correlation "
-            f"with matching OUI ({diag['OUI']}) and compatible security passed rule checks."
+            f"Supervised ML note: RF={'Legitimate' if rf_prediction == 0 else 'Evil Twin'}, "
+            f"KNN={'Legitimate' if knn_prediction == 0 else 'Evil Twin'} flagged multi-AP/band features, "
+            f"suppressed because dual-band or consistent multi-AP correlation ({diag['OUI']}) with compatible security passed rule checks."
         )
     elif ml_both_attack:
-        add_score(
-            "ML Consensus: Evil Twin",
-            RISK_WEIGHTS["ml_both_attack"],
-            "MODERATE",
-            "ML Consensus (RF + KNN)",
-            "Both Random Forest (primary) and KNN (comparison) flagged feature pattern as suspicious (supporting indicator only)."
-        )
-        warning_indicators.append("ML consensus: Both Random Forest and KNN flagged feature vector as suspicious.")
-        independent_warnings += 1
+        if is_uncorroborated_multi_bssid:
+            add_score(
+                "ML Pattern Notice (Uncorroborated)",
+                RISK_WEIGHTS["ml_both_attack_uncorroborated"],
+                "LOW",
+                "ML Consensus (RF + KNN)",
+                "Random Forest and KNN flagged multi-BSSID/channel features, while rule checks found standard encryption and no security or collision anomalies."
+            )
+            observed_evidence.append(
+                "ML advisory: Random Forest and KNN both flagged the multi-BSSID/channel feature pattern, "
+                "but standard security matches and no corroborating anomalies exist (kept below Suspicious threshold 25)."
+            )
+        else:
+            add_score(
+                "ML Consensus: Evil Twin",
+                RISK_WEIGHTS["ml_both_attack"],
+                "MODERATE",
+                "ML Consensus (RF + KNN)",
+                "Both Random Forest (primary) and KNN (comparison) flagged feature pattern as suspicious (supporting indicator only)."
+            )
+            warning_indicators.append("ML consensus: Both Random Forest and KNN flagged feature vector as suspicious.")
+            independent_warnings += 1
     elif ml_disagree:
-        add_score(
-            "ML Model Disagreement",
-            RISK_WEIGHTS["ml_disagreement"],
-            "LOW",
-            "ML Consensus (RF vs KNN)",
-            "Random Forest and KNN disagree; result requires human verification rather than automatic approval."
-        )
-        warning_indicators.append(
-            f"ML model disagreement: Random Forest={'Legitimate' if rf_prediction == 0 else 'Evil Twin'}, "
-            f"KNN={'Legitimate' if knn_prediction == 0 else 'Evil Twin'}."
-        )
+        if is_uncorroborated_multi_bssid:
+            add_score(
+                "ML Disagreement (Uncorroborated)",
+                RISK_WEIGHTS["ml_disagreement_uncorroborated"],
+                "LOW",
+                "ML Consensus (RF vs KNN)",
+                f"Random Forest ({'Legitimate' if rf_prediction == 0 else 'Evil Twin'}) and KNN ({'Legitimate' if knn_prediction == 0 else 'Evil Twin'}) disagree on multi-BSSID/channel features; rule checks found standard encryption."
+            )
+            observed_evidence.append(
+                f"ML disagreement note: Random Forest={'Legitimate' if rf_prediction == 0 else 'Evil Twin'}, "
+                f"KNN={'Legitimate' if knn_prediction == 0 else 'Evil Twin'} (uncorroborated by rule anomalies; kept below Suspicious threshold 25)."
+            )
+        else:
+            add_score(
+                "ML Model Disagreement",
+                RISK_WEIGHTS["ml_disagreement"],
+                "LOW",
+                "ML Consensus (RF vs KNN)",
+                f"Random Forest ({'Legitimate' if rf_prediction == 0 else 'Evil Twin'}) and KNN ({'Legitimate' if knn_prediction == 0 else 'Evil Twin'}) disagree; requires human verification."
+            )
+            observed_evidence.append(
+                f"ML model disagreement: Random Forest={'Legitimate' if rf_prediction == 0 else 'Evil Twin'}, "
+                f"KNN={'Legitimate' if knn_prediction == 0 else 'Evil Twin'}."
+            )
     else:
         observed_evidence.append("Supervised ML check: Both Random Forest (primary) and KNN (comparison) predict Legitimate.")
 
     if isoforest_prediction == -1:
         score_txt = f" (score: {isoforest_score:.3f})" if isoforest_score is not None else ""
-        add_score(
-            "Isolation Forest Anomaly",
-            RISK_WEIGHTS["isoforest_anomaly"],
-            "LOW",
-            "Isolation Forest (Unsupervised)",
-            f"Unsupervised Isolation Forest flagged unusual feature combination{score_txt}; supporting anomaly signal only."
-        )
-        observed_evidence.append(
-            f"Isolation Forest anomaly note: feature vector differs from typical baseline patterns{score_txt}."
-        )
+        if is_clean_multiap or is_uncorroborated_multi_bssid:
+            observed_evidence.append(
+                f"Isolation Forest note: multi-BSSID/channel combination differs from single-AP baselines{score_txt}; 0 risk points added without corroboration."
+            )
+        else:
+            add_score(
+                "Isolation Forest Anomaly",
+                RISK_WEIGHTS["isoforest_anomaly"],
+                "LOW",
+                "Isolation Forest (Unsupervised)",
+                f"Unsupervised Isolation Forest flagged unusual feature combination{score_txt}; supporting anomaly signal only."
+            )
+            observed_evidence.append(
+                f"Isolation Forest anomaly note: feature vector differs from typical baseline patterns{score_txt}."
+            )
     elif isoforest_prediction == 1:
         observed_evidence.append("Isolation Forest check: network characteristics fall within normal expected feature distribution.")
 
@@ -634,7 +706,7 @@ def assess_network_risk(
         trust_state = "UNFAMILIAR (First observation)"
 
     # ========================================================
-    # CONSERVATIVE 4-STATE CLASSIFICATION DECISION
+    # THRESHOLD-CONSISTENT 4-STATE CLASSIFICATION DECISION
     # ========================================================
     if risk_score >= high_risk_threshold and independent_warnings >= 2:
         classification = STATUS_UNSAFE
@@ -649,61 +721,117 @@ def assess_network_risk(
         else:
             final_decision = "UNSAFE: Multiple independent security, identity, and RF indicators support possible Evil Twin impersonation."
 
-    elif (
-        risk_score >= suspicious_threshold
-        or is_security_downgrade
-        or is_security_shift
-        or is_unfamiliar_bssid_known_ssid
-        or bssid_collision
-        or is_bssid_ssid_mismatch
-        or (ml_penalty_applicable and (ml_disagree or ml_both_attack))
-        or is_open_or_wep
-        or is_security_missing
-    ):
-        classification = STATUS_UNVERIFIED_UNSAFE
+    elif risk_score >= suspicious_threshold or is_security_missing:
+        classification = STATUS_SUSPICIOUS
         risk_category = DESC_SUSPICIOUS
-        badge = get_safe_badge("🟠", "[UNVERIFIED NETWORK AND UNSAFE]")
-        if is_open_or_wep:
+        badge = get_safe_badge("🟠", "[SUSPICIOUS / VERIFY NETWORK]")
+        if is_security_missing and risk_score < suspicious_threshold:
             advice = (
-                f"UNVERIFIED NETWORK AND UNSAFE ({diag['Security']}). Traffic is unencrypted and can be intercepted. "
+                "VERIFY BEFORE CONNECTING. Security configuration is unavailable in scan output; "
+                "cannot confirm encryption despite low RF anomaly score."
+            )
+            final_decision = (
+                f"SUSPICIOUS / VERIFY NETWORK — Security attribute is unavailable (Score {risk_score}/100); "
+                "cannot confirm encryption."
+            )
+        elif is_security_downgrade:
+            advice = (
+                "VERIFY BEFORE CONNECTING. Security downgrade detected compared to baseline. "
+                "Do not enter credentials until the AP identity is confirmed."
+            )
+            final_decision = (
+                f"SUSPICIOUS / VERIFY NETWORK — Security configuration ({diag['Security']} / {diag['Encryption']}) "
+                f"is weaker than {sec_eval_source.lower()} (Score {risk_score}/100 >= {suspicious_threshold})."
+            )
+        elif is_security_shift:
+            advice = (
+                "VERIFY BEFORE CONNECTING. Security configuration differs from the verified network baseline."
+            )
+            final_decision = (
+                f"SUSPICIOUS / VERIFY NETWORK — Security configuration differs from the verified network baseline "
+                f"(Score {risk_score}/100 >= {suspicious_threshold})."
+            )
+        elif is_open_or_wep:
+            advice = (
+                f"VERIFY BEFORE CONNECTING ({diag['Security']}). Traffic is unencrypted and can be intercepted. "
                 "Avoid sensitive logins or use a VPN."
             )
-            final_decision = f"UNVERIFIED NETWORK AND UNSAFE — Network uses {diag['Security']} (unencrypted/legacy security)."
-        elif is_security_missing:
-            advice = (
-                "Security configuration is unavailable in scan output; cannot confirm encryption. "
-                "Verify before connecting."
+            final_decision = (
+                f"SUSPICIOUS / VERIFY NETWORK — Network uses {diag['Security']} (unencrypted/legacy security; "
+                f"Score {risk_score}/100 >= {suspicious_threshold})."
             )
-            final_decision = "UNVERIFIED NETWORK AND UNSAFE — Security attribute is unavailable; treating security as unverified and unsafe."
+        elif bssid_collision or is_bssid_ssid_mismatch:
+            advice = (
+                "VERIFY BEFORE CONNECTING. Conflicting BSSID identity history or duplicate BSSID detected."
+            )
+            final_decision = (
+                f"SUSPICIOUS / VERIFY NETWORK — Conflicting BSSID history or concurrent duplicate BSSID detected "
+                f"(Score {risk_score}/100 >= {suspicious_threshold})."
+            )
         elif ml_both_legit:
             advice = (
-                "VERIFY BEFORE CONNECTING. Inconsistencies or uncertain indicators were detected, "
-                "which do not by themselves prove an attack. Confirm the AP identity before trusting."
+                "VERIFY BEFORE CONNECTING. Multiple rule-based indicators require verification "
+                "despite Legitimate ML predictions."
             )
-            final_decision = "UNVERIFIED NETWORK AND UNSAFE — Rule-based or identity indicators require verification despite Legitimate ML predictions."
-        elif ml_disagree:
-            advice = (
-                "VERIFY BEFORE CONNECTING. ML models disagree; confirm the network identity before trusting."
+            final_decision = (
+                f"SUSPICIOUS / VERIFY NETWORK — Multiple rule-based indicators (Score {risk_score}/100 >= {suspicious_threshold}) "
+                "require verification despite Legitimate ML predictions."
             )
-            final_decision = "UNVERIFIED NETWORK AND UNSAFE — Random Forest and KNN models disagree; flagged for manual review."
         else:
             advice = (
-                "VERIFY BEFORE CONNECTING. Inconsistencies or uncertain indicators were detected. "
-                "Confirm the AP identity before trusting."
+                "VERIFY BEFORE CONNECTING. Multiple suspicious indicators detected; further verification is recommended."
             )
-            final_decision = "UNVERIFIED NETWORK AND UNSAFE — Classified as unverified and unsafe due to detected security, BSSID, or ML risk indicators."
+            final_decision = (
+                f"SUSPICIOUS / VERIFY NETWORK — Multiple suspicious indicators detected (Score {risk_score}/100 >= {suspicious_threshold}); "
+                "further verification is recommended."
+            )
 
     elif (not is_manually_verified_ap) or (len(critical_missing) > 0):
-        classification = STATUS_UNVERIFIED_SAFE
+        classification = STATUS_UNVERIFIED
         risk_category = DESC_NEW_UNVERIFIED
-        badge = get_safe_badge("🔵", "[UNVERIFIED NETWORK BUT SAFE]")
+        badge = get_safe_badge("🔵", "[UNVERIFIED NETWORK]")
         if critical_missing:
             advice = (
                 f"Standard encryption observed, though some RF attributes ({', '.join(critical_missing)}) were unavailable. "
-                "Okay to connect if you recognize this network."
+                "Verify before trusting if unfamiliar."
             )
             final_decision = (
-                f"UNVERIFIED NETWORK BUT SAFE — Standard encryption present; non-security attributes ({', '.join(critical_missing)}) unavailable."
+                f"UNVERIFIED NETWORK — Standard encryption present; non-security attributes ({', '.join(critical_missing)}) unavailable."
+            )
+        elif is_unfamiliar_bssid_known_ssid or (same_ssid_count >= 2 and not is_manually_verified_ap):
+            if ml_both_attack or ml_disagree:
+                advice = (
+                    "Same SSID observed across different BSSIDs; this may represent a legitimate multi-band, mesh, extender, or AP replacement configuration. "
+                    f"ML flagged/disagreed on pattern (Score {risk_score}/100 < {suspicious_threshold}), while rule checks found standard encryption. Verify BSSID before trusting."
+                )
+                final_decision = (
+                    "UNVERIFIED NETWORK — Same SSID observed across different BSSIDs with standard security; "
+                    f"ML pattern note recorded below Suspicious threshold ({risk_score}/{suspicious_threshold})."
+                )
+            else:
+                advice = (
+                    "Same SSID observed across different BSSIDs; this may represent a legitimate multi-band, mesh, extender, or AP replacement configuration. "
+                    "Use 'Verify & Trust Baseline' once confirmed."
+                )
+                final_decision = (
+                    "UNVERIFIED NETWORK — Same SSID observed across different BSSIDs; new BSSID has no verified baseline yet."
+                )
+        elif ml_disagree:
+            advice = (
+                f"ML models disagree (RF={'Legitimate' if rf_prediction == 0 else 'Evil Twin'}, "
+                f"KNN={'Legitimate' if knn_prediction == 0 else 'Evil Twin'}), while rule checks found standard encryption "
+                f"(Score {risk_score}/100 < {suspicious_threshold}). Verify network identity before trusting."
+            )
+            final_decision = (
+                f"UNVERIFIED NETWORK — ML models disagree (Score {risk_score}/100 < {suspicious_threshold}) with no rule-based security/identity anomalies."
+            )
+        elif ml_both_attack:
+            advice = (
+                f"ML models flagged the feature vector (Score {risk_score}/100 < {suspicious_threshold}), while rule checks found standard encryption "
+                "and no security downgrade or hardware conflict. Verify AP identity before trusting."
+            )
+            final_decision = (
+                f"UNVERIFIED NETWORK — ML feature advisory (Score {risk_score}/100 < {suspicious_threshold}) without corroborating rule anomalies."
             )
         elif has_prior_suspicious_note:
             advice = (
@@ -711,40 +839,39 @@ def assess_network_risk(
                 "Verify manually if this is your own network."
             )
             final_decision = (
-                "UNVERIFIED NETWORK BUT SAFE — Re-evaluated cleanly from current evidence (no active anomalies; not registered yet)."
+                "UNVERIFIED NETWORK — Re-evaluated cleanly from current evidence (no active anomalies; not verified yet)."
             )
         elif bssid_known == 1:
             advice = (
                 "Observed previously with standard encryption and no suspicious indicators. "
-                "Okay to connect if you recognize it; use 'Verify & Trust Baseline' to mark it SAFE."
+                "Repeated scans do not establish trust; use 'Verify & Trust Baseline' after confirming the BSSID."
             )
             final_decision = (
-                "UNVERIFIED NETWORK BUT SAFE — Passively observed previously with no anomalies; repeated scans do not register or verify an AP."
+                "UNVERIFIED NETWORK — Passively observed previously with standard encryption; repeated scans do not grant verified trust."
             )
         else:
             advice = (
-                "Not registered/verified yet, but uses standard encryption with no suspicious indicators detected. "
-                "Okay to connect if you recognize the network name."
+                "New BSSID observed; no verified baseline available. Uses standard encryption with no suspicious indicators detected."
             )
             final_decision = (
-                "UNVERIFIED NETWORK BUT SAFE — First-time observation with standard encryption and no suspicious indicators."
+                "UNVERIFIED NETWORK — New BSSID observed; no verified baseline available."
             )
 
     else:
         classification = STATUS_SAFE
         risk_category = DESC_KNOWN_CONSISTENT
-        badge = get_safe_badge("🟢", "[SAFE]")
+        badge = get_safe_badge("🟢", "[SAFE / VERIFIED]")
         advice = (
-            "SAFE — Matches your manually verified baseline fingerprint with no suspicious anomalies. "
+            "SAFE / VERIFIED — Previously verified BSSID matches historical observations with no suspicious anomalies. "
             "Note: passive scanning cannot guarantee absolute safety."
         )
-        if warning_indicators or observed_evidence and is_channel_conflict:
+        if is_channel_conflict:
             final_decision = (
-                "SAFE — Matches manually verified baseline; minor RF channel note recorded."
+                "SAFE / VERIFIED — Previously verified BSSID matches baseline security; minor auto-channel shift recorded."
             )
         else:
             final_decision = (
-                "SAFE — Manually verified baseline fingerprint matches current observation with ML consensus."
+                "SAFE / VERIFIED — Previously verified BSSID matches historical observations."
             )
 
     return {

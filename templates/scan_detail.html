@@ -55,7 +55,7 @@
             <td style="font-size:12px;">RF: {{ r.rf_pred }}<br>KNN: {{ r.knn_pred }}<br>Iso: {{ r.isoforest_pred or 'Unavailable' }}</td>
             <td><strong>{{ r.risk_score }}/100</strong></td>
             <td>
-              <span class="badge {% if r.classification == 'UNSAFE' or 'HIGH RISK' in r.classification %}badge-high{% elif r.classification in ['UNVERIFIED NETWORK AND UNSAFE', 'UNVERIFIED / UNSAFE'] or 'SUSPICIOUS' in r.classification %}badge-suspicious{% elif r.classification == 'SAFE' or 'KNOWN' in r.classification %}badge-known{% else %}badge-new{% endif %}">
+              <span class="badge {% if r.classification == 'UNSAFE' or 'HIGH RISK' in r.classification %}badge-high{% elif r.classification in ['SUSPICIOUS / VERIFY NETWORK', 'UNVERIFIED NETWORK AND UNSAFE', 'UNVERIFIED / UNSAFE'] or 'SUSPICIOUS' in r.classification %}badge-suspicious{% elif r.classification in ['SAFE / VERIFIED', 'SAFE'] or 'KNOWN' in r.classification %}badge-known{% else %}badge-new{% endif %}">
                 {{ r.classification }}
               </span>
             </td>

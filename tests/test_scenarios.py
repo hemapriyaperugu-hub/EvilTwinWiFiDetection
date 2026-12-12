@@ -153,7 +153,7 @@ class TestEvilTwinScenarios(unittest.TestCase):
         self.assertEqual(safer, [])
 
     # ------------------------------------------------------------------
-    # Test 3: Same SSID, new BSSID -> SUSPICIOUS / VERIFY (not auto Evil Twin)
+    # Test 3: Same SSID, new BSSID -> UNVERIFIED NETWORK unless corroborated
     # ------------------------------------------------------------------
     def test_03_same_ssid_new_bssid(self):
         scan = [{
@@ -166,11 +166,12 @@ class TestEvilTwinScenarios(unittest.TestCase):
             "Timestamp": "2026-10-01 12:10:00"
         }]
         with mock.patch("src.predict.get_saved_windows_profiles", return_value={}):
-            results, _ = analyze_scanned_networks(scan, history_df=self.isolated_history)
+            results, safer = analyze_scanned_networks(scan, history_df=self.isolated_history)
         res = results[0]
-        self.assertEqual(res["Classification"], STATUS_SUSPICIOUS)
-        self.assertNotEqual(res["Classification"], STATUS_HIGH_RISK)
-        self.assertIn("unfamiliar bssid", str(res["WarningIndicators"]).lower())
+        self.assertEqual(res["Classification"], STATUS_NEW_UNVERIFIED)
+        self.assertLess(res["RiskScore"], 25)
+        self.assertEqual(safer, [])
+        self.assertIn("different bssid", res["FinalDecision"].lower())
 
     # ------------------------------------------------------------------
     # Test 4: Same SSID, weaker security -> Elevated risk + mismatch warning
@@ -198,11 +199,11 @@ class TestEvilTwinScenarios(unittest.TestCase):
     def test_05_repeated_suspicious_network_never_promoted(self):
         suspicious_ap = [{
             "SSID": "TestWiFi",
-            "BSSID": "de:ad:be:ef:11:22",  # Unfamiliar BSSID for known SSID
+            "BSSID": "de:ad:be:ef:11:22",  # Unfamiliar BSSID + legacy TKIP downgrade
             "Signal": 85,
             "Channel": 1,
             "Security": "WPA2-Personal",
-            "Encryption": "CCMP",
+            "Encryption": "TKIP",
             "Timestamp": "2026-10-01 12:20:00"
         }]
         with mock.patch("src.predict.get_saved_windows_profiles", return_value={}):
@@ -255,7 +256,7 @@ class TestEvilTwinScenarios(unittest.TestCase):
             self.assertIn(res2[0]["Classification"], [STATUS_SUSPICIOUS, STATUS_HIGH_RISK])
 
     # ------------------------------------------------------------------
-    # Test 7: ML model disagreement -> Uncertain / SUSPICIOUS + explanation
+    # Test 7: ML model disagreement -> transparent handling consistent with threshold
     # ------------------------------------------------------------------
     def test_07_ml_model_disagreement(self):
         f_row = {
@@ -267,6 +268,7 @@ class TestEvilTwinScenarios(unittest.TestCase):
             "ChannelMatch": 1,
             "SecurityMatch": 1
         }
+        # Uncorroborated ML disagreement (score 15 < 25 threshold) stays UNVERIFIED NETWORK with clear ML notice
         badge, status, _, category, advice = determine_final_classification(
             knn_pred=1,
             rf_pred=0,
@@ -274,8 +276,21 @@ class TestEvilTwinScenarios(unittest.TestCase):
             ap_record=None,
             ssid_known_in_history=False
         )
-        self.assertEqual(status, STATUS_SUSPICIOUS)
+        self.assertEqual(status, STATUS_NEW_UNVERIFIED)
+        self.assertIn("disagree", advice.lower())
         self.assertIn("verify", advice.lower())
+
+        # Corroborated ML disagreement (with BSSID/security or signal jump >= 25) escalates to SUSPICIOUS / VERIFY NETWORK
+        _, status_corr, _, _, advice_corr = determine_final_classification(
+            knn_pred=1,
+            rf_pred=0,
+            features_row=f_row,
+            ap_record=None,
+            ssid_known_in_history=True,
+            scan_context={"bssid_collision": True}
+        )
+        self.assertIn(status_corr, [STATUS_SUSPICIOUS, STATUS_HIGH_RISK])
+        self.assertIn("verify", advice_corr.lower())
 
     # ------------------------------------------------------------------
     # Test 8: ML predicts legitimate, strong suspicious evidence overrides ML
@@ -673,7 +688,8 @@ class TestEvilTwinScenarios(unittest.TestCase):
 
             rep_res, _ = analyze_scanned_networks(repeater_scan, history_df=self.isolated_history)
             self.assertEqual(rep_res[0]["Classification"], STATUS_KNOWN_CONSISTENT)
-            self.assertEqual(rep_res[1]["Classification"], STATUS_SUSPICIOUS)
+            self.assertEqual(rep_res[1]["Classification"], STATUS_NEW_UNVERIFIED)
+            self.assertLess(rep_res[1]["RiskScore"], 25)
             self.assertNotEqual(rep_res[1]["Classification"], STATUS_HIGH_RISK)
 
     def test_21_security_text_normalization_and_mixed_mode(self):
@@ -962,6 +978,107 @@ class TestEvilTwinScenarios(unittest.TestCase):
             self.assertEqual(res_single[0]["Classification"], STATUS_NEW_UNVERIFIED)
             self.assertLess(res_single[0]["RiskScore"], 25)
 
+    def test_27_legitimate_multi_bssid_extender_replacement_and_mac_variants(self):
+        """
+        Tests legitimate same-SSID/different-BSSID configurations:
+        - Wi-Fi extender with different OUI and different channel alongside verified router
+        - Legitimate AP replacement on a different channel
+        - Dual-band router with U/L bit flip or MAC rollover (ff -> 00)
+        - Repeated scans of new BSSID on known SSID never auto-promote to SAFE / VERIFIED
+        """
+        # 1. Wi-Fi extender (different OUI, Ch 11) alongside verified TP-Link_6790 (Ch 3)
+        extender_scan = [
+            {"SSID": "TP-Link_6790", "BSSID": "0c:ef:15:e8:67:90", "Signal": 62, "Channel": 3, "Band": "2.4 GHz", "Security": "WPA2-Personal", "Encryption": "CCMP"},
+            {"SSID": "TP-Link_6790", "BSSID": "b0:be:76:aa:bb:cc", "Signal": 94, "Channel": 11, "Band": "2.4 GHz", "Security": "WPA2-Personal", "Encryption": "CCMP"},
+        ]
+        with mock.patch("src.predict.get_saved_windows_profiles", return_value={}):
+            ext_res, _ = analyze_scanned_networks(extender_scan, history_df=self.isolated_history)
+        self.assertEqual(ext_res[0]["Classification"], STATUS_KNOWN_CONSISTENT)
+        self.assertEqual(ext_res[1]["Classification"], STATUS_NEW_UNVERIFIED)
+        self.assertLess(ext_res[1]["RiskScore"], 25)
+
+        # 2. Legitimate AP replacement (old BSSID absent, new BSSID on Ch 11, WPA2-Personal/CCMP)
+        replacement_scan = [
+            {"SSID": "TP-Link_6790", "BSSID": "d8:0d:17:11:22:33", "Signal": 90, "Channel": 11, "Band": "2.4 GHz", "Security": "WPA2-Personal", "Encryption": "CCMP"}
+        ]
+        with mock.patch("src.predict.get_saved_windows_profiles", return_value={}):
+            for _ in range(3):
+                hist_df = load_history(self.temp_hist_path)
+                rep_res, safer = analyze_scanned_networks(replacement_scan, history_df=hist_df)
+                self.assertEqual(rep_res[0]["Classification"], STATUS_NEW_UNVERIFIED)
+                self.assertLess(rep_res[0]["RiskScore"], 25)
+                self.assertEqual(safer, [])
+                update_history(replacement_scan, self.temp_hist_path, assessments=rep_res)
+
+        # 3. Dual-band router with U/L bit flip (14:.. vs 16:..) and MAC rollover (..:02:ff vs ..:03:00)
+        ul_dual = [
+            {"SSID": "DualUL", "BSSID": "14:32:51:69:ea:62", "Signal": 92, "Channel": 6, "Security": "WPA2-Personal", "Encryption": "CCMP"},
+            {"SSID": "DualUL", "BSSID": "16:32:51:69:ea:63", "Signal": 96, "Channel": 44, "Security": "WPA2-Personal", "Encryption": "CCMP"},
+        ]
+        rollover_dual = [
+            {"SSID": "DualRoll", "BSSID": "60:32:b1:01:02:ff", "Signal": 88, "Channel": 1, "Security": "WPA2-Personal", "Encryption": "CCMP"},
+            {"SSID": "DualRoll", "BSSID": "60:32:b1:01:03:00", "Signal": 84, "Channel": 36, "Security": "WPA2-Personal", "Encryption": "CCMP"},
+        ]
+        with mock.patch("src.predict.get_saved_windows_profiles", return_value={}):
+            for sc in (ul_dual, rollover_dual):
+                d_res, _ = analyze_scanned_networks(sc, history_df=self.isolated_history)
+                for r in d_res:
+                    self.assertTrue(r["IsDualBand"])
+                    self.assertEqual(r["Classification"], STATUS_NEW_UNVERIFIED)
+                    self.assertEqual(r["RiskScore"], 0)
+
+    def test_28_conflicting_history_threshold_consistency_and_real_threats(self):
+        """
+        Verifies:
+        - Low risk score (< 25) from ML alone never produces UNSAFE or SUSPICIOUS
+        - Conflicting history (BSSID previously seen under another SSID, BSSID collision, security shift) flags SUSPICIOUS
+        - Security downgrade + unfamiliar BSSID + clone triggers UNSAFE
+        """
+        # 1. ML alone flagging (< 25) -> stays UNVERIFIED NETWORK with transparent explanation
+        class _AlwaysAttackModel:
+            def predict(self, X):
+                return [1] * len(X)
+
+        clean_new = [{
+            "SSID": "QuietNeighbor",
+            "BSSID": "aa:bb:cc:dd:ee:01",
+            "Signal": 70,
+            "Channel": 6,
+            "Band": "2.4 GHz",
+            "Security": "WPA2-Personal",
+            "Encryption": "CCMP"
+        }]
+        with mock.patch("src.predict.get_saved_windows_profiles", return_value={}):
+            with mock.patch("src.predict.load_models", return_value=(_AlwaysAttackModel(), _AlwaysAttackModel())):
+                res_ml, _ = analyze_scanned_networks(clean_new, history_df=self.isolated_history)
+        self.assertEqual(res_ml[0]["RiskScore"], 20)
+        self.assertEqual(res_ml[0]["Classification"], STATUS_NEW_UNVERIFIED)
+        self.assertIn("20/100", res_ml[0]["FinalDecision"])
+
+        # 2. BSSID previously observed under a different SSID -> SUSPICIOUS / VERIFY NETWORK
+        repurposed = [{
+            "SSID": "Fake_Coffee_AP",
+            "BSSID": "0c:ef:15:e8:67:90",  # Known BSSID of TP-Link_6790
+            "Signal": 82,
+            "Channel": 3,
+            "Security": "WPA2-Personal",
+            "Encryption": "CCMP"
+        }]
+        with mock.patch("src.predict.get_saved_windows_profiles", return_value={}):
+            res_rep, _ = analyze_scanned_networks(repurposed, history_df=self.isolated_history)
+        self.assertEqual(res_rep[0]["Classification"], STATUS_SUSPICIOUS)
+        self.assertGreaterEqual(res_rep[0]["RiskScore"], 25)
+
+        # 3. Duplicate BSSID collision in same scan -> SUSPICIOUS / VERIFY NETWORK
+        collision_scan = [
+            {"SSID": "CampusNet", "BSSID": "11:22:33:44:55:77", "Signal": 60, "Channel": 1, "Security": "WPA2-Personal", "Encryption": "CCMP"},
+            {"SSID": "CampusNet", "BSSID": "11:22:33:44:55:77", "Signal": 95, "Channel": 1, "Security": "WPA2-Personal", "Encryption": "CCMP"},
+        ]
+        with mock.patch("src.predict.get_saved_windows_profiles", return_value={}):
+            res_col, _ = analyze_scanned_networks(collision_scan, history_df=self.isolated_history)
+        self.assertIn(res_col[0]["Classification"], [STATUS_SUSPICIOUS, STATUS_HIGH_RISK])
+        self.assertGreaterEqual(res_col[0]["RiskScore"], 30)
+
 
 class TestWebApplicationAndDatabase(unittest.TestCase):
     """
@@ -1163,14 +1280,15 @@ class TestWebApplicationAndDatabase(unittest.TestCase):
 
     def test_web_04_unverified_network_labels_and_desktop_software_launcher(self):
         """Verifies exact user-facing labels and desktop software launcher helpers/icon."""
-        self.assertEqual(STATUS_KNOWN_CONSISTENT, "SAFE")
-        self.assertEqual(STATUS_NEW_UNVERIFIED, "UNVERIFIED NETWORK BUT SAFE")
-        self.assertEqual(STATUS_SUSPICIOUS, "UNVERIFIED NETWORK AND UNSAFE")
+        self.assertEqual(STATUS_KNOWN_CONSISTENT, "SAFE / VERIFIED")
+        self.assertEqual(STATUS_NEW_UNVERIFIED, "UNVERIFIED NETWORK")
+        self.assertEqual(STATUS_SUSPICIOUS, "SUSPICIOUS / VERIFY NETWORK")
         self.assertEqual(STATUS_HIGH_RISK, "UNSAFE")
 
         scanner_html = self.client.get("/scanner").get_data(as_text=True)
-        self.assertIn("UNVERIFIED NETWORK BUT SAFE", scanner_html)
-        self.assertIn("UNVERIFIED NETWORK AND UNSAFE", scanner_html)
+        self.assertIn("UNVERIFIED NETWORK", scanner_html)
+        self.assertIn("SUSPICIOUS / VERIFY NETWORK", scanner_html)
+        self.assertIn("SAFE / VERIFIED", scanner_html)
 
         import importlib.util
         launcher_path = os.path.join(BASE_DIR, "EvilTwinDetector.pyw")

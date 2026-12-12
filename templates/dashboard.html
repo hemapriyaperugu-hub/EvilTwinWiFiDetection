@@ -10,15 +10,15 @@
     <div class="stat-value">{{ stats.total_networks_unique }}</div>
   </div>
   <div class="stat-card known">
-    <div class="stat-label">Safe (Verified)</div>
+    <div class="stat-label">Safe / Verified</div>
     <div class="stat-value">{{ stats.known_count }}</div>
   </div>
   <div class="stat-card new">
-    <div class="stat-label">Unverified Network but Safe</div>
+    <div class="stat-label">Unverified Network</div>
     <div class="stat-value">{{ stats.new_count }}</div>
   </div>
   <div class="stat-card suspicious">
-    <div class="stat-label">Unverified Network and Unsafe</div>
+    <div class="stat-label">Suspicious / Verify Network</div>
     <div class="stat-value">{{ stats.suspicious_count }}</div>
   </div>
   <div class="stat-card high-risk">
@@ -229,9 +229,9 @@
 <script>
   document.addEventListener("DOMContentLoaded", function () {
     const clsData = [
-      { label: "Safe", value: {{ stats.known_count }}, color: "#10b981" },
-      { label: "Unv. But Safe", value: {{ stats.new_count }}, color: "#2dd4bf" },
-      { label: "Unv. & Unsafe", value: {{ stats.suspicious_count }}, color: "#f59e0b" },
+      { label: "Safe/Verified", value: {{ stats.known_count }}, color: "#10b981" },
+      { label: "Unverified", value: {{ stats.new_count }}, color: "#2dd4bf" },
+      { label: "Suspicious", value: {{ stats.suspicious_count }}, color: "#f59e0b" },
       { label: "Unsafe", value: {{ stats.high_risk_count }}, color: "#ef4444" }
     ];
     drawBarChart("chartClassification", clsData);

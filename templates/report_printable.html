@@ -32,9 +32,9 @@
 
   <div class="summary">
     <div class="box"><div class="lbl">Total Networks</div><div class="val">{{ scan.total_networks }}</div></div>
-    <div class="box"><div class="lbl">Safe (Verified)</div><div class="val">{{ scan.known_count }}</div></div>
-    <div class="box"><div class="lbl">Unverified Net. Safe</div><div class="val">{{ scan.new_count }}</div></div>
-    <div class="box"><div class="lbl">Unverified Net. Unsafe</div><div class="val">{{ scan.suspicious_count }}</div></div>
+    <div class="box"><div class="lbl">Safe / Verified</div><div class="val">{{ scan.known_count }}</div></div>
+    <div class="box"><div class="lbl">Unverified Network</div><div class="val">{{ scan.new_count }}</div></div>
+    <div class="box"><div class="lbl">Suspicious / Verify</div><div class="val">{{ scan.suspicious_count }}</div></div>
     <div class="box"><div class="lbl">Unsafe (Evil Twin)</div><div class="val">{{ scan.high_risk_count }}</div></div>
   </div>
 

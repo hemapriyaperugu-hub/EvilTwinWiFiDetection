@@ -132,15 +132,18 @@ def init_db(db_path=None):
         if "isoforest_score" not in existing_cols:
             conn.execute("ALTER TABLE scan_results ADD COLUMN isoforest_score REAL")
 
-        # Migrate earlier 4-state label wording cleanly while preserving scan records
+        # Migrate earlier classification wording cleanly while preserving scan records
         conn.execute(
-            "UPDATE scan_results SET classification = 'UNVERIFIED NETWORK BUT SAFE' WHERE classification = 'UNVERIFIED / SAFE'"
+            "UPDATE scan_results SET classification = 'SAFE / VERIFIED' WHERE classification IN ('SAFE', 'KNOWN / CONSISTENT')"
         )
         conn.execute(
-            "UPDATE scan_results SET classification = 'UNVERIFIED NETWORK AND UNSAFE' WHERE classification = 'UNVERIFIED / UNSAFE'"
+            "UPDATE scan_results SET classification = 'UNVERIFIED NETWORK' WHERE classification IN ('UNVERIFIED NETWORK BUT SAFE', 'UNVERIFIED / SAFE', 'NEW / UNVERIFIED')"
         )
         conn.execute(
-            "UPDATE alerts SET classification = 'UNVERIFIED NETWORK AND UNSAFE' WHERE classification = 'UNVERIFIED / UNSAFE'"
+            "UPDATE scan_results SET classification = 'SUSPICIOUS / VERIFY NETWORK' WHERE classification IN ('UNVERIFIED NETWORK AND UNSAFE', 'UNVERIFIED / UNSAFE', 'SUSPICIOUS / VERIFY')"
+        )
+        conn.execute(
+            "UPDATE alerts SET classification = 'SUSPICIOUS / VERIFY NETWORK' WHERE classification IN ('UNVERIFIED NETWORK AND UNSAFE', 'UNVERIFIED / UNSAFE', 'SUSPICIOUS / VERIFY')"
         )
         conn.commit()
 
@@ -248,9 +251,9 @@ def record_scan_session(
     ts = timestamp or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     results = results or []
 
-    known_cnt = sum(1 for r in results if r.get("Classification") in ("SAFE", "KNOWN / CONSISTENT"))
-    new_cnt = sum(1 for r in results if r.get("Classification") in ("UNVERIFIED NETWORK BUT SAFE", "UNVERIFIED / SAFE", "NEW / UNVERIFIED"))
-    susp_cnt = sum(1 for r in results if r.get("Classification") in ("UNVERIFIED NETWORK AND UNSAFE", "UNVERIFIED / UNSAFE", "SUSPICIOUS / VERIFY"))
+    known_cnt = sum(1 for r in results if r.get("Classification") in ("SAFE / VERIFIED", "SAFE", "KNOWN / CONSISTENT"))
+    new_cnt = sum(1 for r in results if r.get("Classification") in ("UNVERIFIED NETWORK", "UNVERIFIED NETWORK BUT SAFE", "UNVERIFIED / SAFE", "NEW / UNVERIFIED"))
+    susp_cnt = sum(1 for r in results if r.get("Classification") in ("SUSPICIOUS / VERIFY NETWORK", "UNVERIFIED NETWORK AND UNSAFE", "UNVERIFIED / UNSAFE", "SUSPICIOUS / VERIFY"))
     high_cnt = sum(1 for r in results if r.get("Classification") in ("UNSAFE", "HIGH RISK / POSSIBLE EVIL TWIN"))
 
     active_ssid = active_iface.get("SSID", "") if active_iface else ""
@@ -301,7 +304,7 @@ def record_scan_session(
                     r.get("Security", "Unavailable"),
                     r.get("Encryption", "Unavailable"),
                     r.get("Radio", "Unavailable"),
-                    r.get("Classification", "UNVERIFIED NETWORK BUT SAFE"),
+                    r.get("Classification", "UNVERIFIED NETWORK"),
                     int(r.get("RiskScore", 0)),
                     r.get("KNN_Pred", "Unknown"),
                     r.get("KNN_Confidence"),
@@ -330,7 +333,7 @@ def record_scan_session(
             result_id = res_cur.lastrowid
 
             cls = r.get("Classification", "")
-            if cls in ("UNSAFE", "UNVERIFIED NETWORK AND UNSAFE", "UNVERIFIED / UNSAFE", "HIGH RISK / POSSIBLE EVIL TWIN", "SUSPICIOUS / VERIFY"):
+            if cls in ("UNSAFE", "SUSPICIOUS / VERIFY NETWORK", "UNVERIFIED NETWORK AND UNSAFE", "UNVERIFIED / UNSAFE", "HIGH RISK / POSSIBLE EVIL TWIN", "SUSPICIOUS / VERIFY"):
                 severity = "HIGH" if cls in ("UNSAFE", "HIGH RISK / POSSIBLE EVIL TWIN") else "MEDIUM"
                 warnings = r.get("WarningIndicators") or []
                 primary_reason = warnings[0] if warnings else r.get("FinalDecision", cls)
@@ -519,9 +522,9 @@ def get_dashboard_stats(db_path=None):
         ).fetchall()
         unique_aps = [_deserialize_result_row(r) for r in all_latest_ap_rows]
 
-        known_count = sum(1 for a in unique_aps if a["classification"] in ("SAFE", "KNOWN / CONSISTENT"))
-        new_count = sum(1 for a in unique_aps if a["classification"] in ("UNVERIFIED NETWORK BUT SAFE", "UNVERIFIED / SAFE", "NEW / UNVERIFIED"))
-        suspicious_count = sum(1 for a in unique_aps if a["classification"] in ("UNVERIFIED NETWORK AND UNSAFE", "UNVERIFIED / UNSAFE", "SUSPICIOUS / VERIFY"))
+        known_count = sum(1 for a in unique_aps if a["classification"] in ("SAFE / VERIFIED", "SAFE", "KNOWN / CONSISTENT"))
+        new_count = sum(1 for a in unique_aps if a["classification"] in ("UNVERIFIED NETWORK", "UNVERIFIED NETWORK BUT SAFE", "UNVERIFIED / SAFE", "NEW / UNVERIFIED"))
+        suspicious_count = sum(1 for a in unique_aps if a["classification"] in ("SUSPICIOUS / VERIFY NETWORK", "UNVERIFIED NETWORK AND UNSAFE", "UNVERIFIED / UNSAFE", "SUSPICIOUS / VERIFY"))
         high_risk_count = sum(1 for a in unique_aps if a["classification"] in ("UNSAFE", "HIGH RISK / POSSIBLE EVIL TWIN"))
 
         # Risk score distribution buckets across unique observed APs
@@ -541,7 +544,7 @@ def get_dashboard_stats(db_path=None):
 
         suspicious_summary = [
             a for a in unique_aps
-            if a["classification"] in ("UNSAFE", "UNVERIFIED NETWORK AND UNSAFE", "UNVERIFIED / UNSAFE", "HIGH RISK / POSSIBLE EVIL TWIN", "SUSPICIOUS / VERIFY")
+            if a["classification"] in ("UNSAFE", "SUSPICIOUS / VERIFY NETWORK", "UNVERIFIED NETWORK AND UNSAFE", "UNVERIFIED / UNSAFE", "HIGH RISK / POSSIBLE EVIL TWIN", "SUSPICIOUS / VERIFY")
         ][:8]
 
         return {
@@ -559,9 +562,9 @@ def get_dashboard_stats(db_path=None):
             "recent_alerts": recent_alerts,
             "suspicious_summary": suspicious_summary,
             "classification_counts": {
-                "SAFE": known_count,
-                "UNVERIFIED NETWORK BUT SAFE": new_count,
-                "UNVERIFIED NETWORK AND UNSAFE": suspicious_count,
+                "SAFE / VERIFIED": known_count,
+                "UNVERIFIED NETWORK": new_count,
+                "SUSPICIOUS / VERIFY NETWORK": suspicious_count,
                 "UNSAFE": high_risk_count
             },
             "risk_buckets": risk_buckets,
